@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { authenticate, requireTenant } from '../middleware/auth.js';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { pool } from '../config/db.js';
@@ -7,6 +8,7 @@ import { visitorPhotoUpload } from '../middleware/visitorPhotoUpload.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { env } from '../config/env.js';
+import { notifyHostOfVisitorApplication } from '../services/telegramService.js';
 const router = Router();
 const photoRoot = path.resolve(process.cwd(), 'storage', 'visitor-photos');
 const registrationSchema = z.object({
@@ -16,6 +18,27 @@ const registrationSchema = z.object({
   identificationType: z.string().trim().max(60).optional().or(z.literal('')),
   vehicles: z.array(z.object({ plate: z.string().trim().min(2).max(30), make: z.string().trim().max(80).optional(), model: z.string().trim().max(80).optional(), colour: z.string().trim().max(50).optional() })).max(10).optional()
 });
+
+router.get('/photos/:key', authenticate, requireTenant, async (req, res, next) => {
+  try {
+    const key = String(req.params.key || '');
+    if (!/^[a-f0-9-]{36}\.(jpg|jpeg|png|webp)$/i.test(key)) {
+      return res.status(404).json({ error: 'Visitor photo not found.' });
+    }
+    const [rows] = await pool.execute(
+      `SELECT vp.id FROM visitor_profiles vp
+       WHERE vp.tenant_id = ? AND vp.photo_storage_key = ? LIMIT 1`,
+      [req.user.tenantId, key]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Visitor photo not found.' });
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.sendFile(path.join(photoRoot, key), error => {
+      if (error && !res.headersSent) next(error);
+    });
+  } catch (error) { next(error); }
+});
+
 router.post('/profile-lookup',async(req,res,next)=>{try{const input=z.object({invitationToken:z.string().min(20),phone:z.string().trim().min(7).max(30)}).parse(req.body);const [invites]=await pool.execute(`SELECT tenant_id,visitor_phone FROM invitations WHERE token_hash=? AND status='sent' AND expires_at>UTC_TIMESTAMP() LIMIT 1`,[sha256(input.invitationToken)]);const invite=invites[0];if(!invite||invite.visitor_phone!==input.phone)return res.status(404).json({error:'No reusable profile could be verified for this invitation and phone number.'});const [rows]=await pool.execute(`SELECT id,full_name AS fullName,phone,email,address,identification_type AS identificationType,verification_status AS verificationStatus,photo_storage_key IS NOT NULL AS hasPhoto FROM visitor_profiles WHERE tenant_id=? AND phone=? LIMIT 1`,[invite.tenant_id,input.phone]);if(!rows[0])return res.status(404).json({error:'No saved visitor profile exists in this organisation. Complete first-time registration.'});if(rows[0].verificationStatus!=='verified')return res.status(403).json({error:'A profile exists but has not been verified by this organisation yet.'});res.json({profile:rows[0],message:'Verified organisation-specific profile found.'});}catch(e){next(e);}});
 router.post('/registrations', visitorPhotoUpload.single('photo'), async (req, res, next) => {
   const connection = await pool.getConnection();
@@ -73,7 +96,10 @@ router.post('/registrations', visitorPhotoUpload.single('photo'), async (req, re
       [randomUUID(), invitation.tenant_id, applicationId, reference]
     );
     await connection.commit();
-    res.status(201).json({ message: 'Registration submitted. Wait for your host to approve the visit before travelling.', application: { id: applicationId, reference, approvalStatus: 'pending', visitStatus: 'not_arrived' } });
+    let telegramNotification = { status: 'not_sent' };
+    try { telegramNotification = await notifyHostOfVisitorApplication({ tenantId: invitation.tenant_id, applicationId }); }
+    catch (telegramError) { console.error('Telegram host notification could not be created:', telegramError.message); telegramNotification = { status: 'failed' }; }
+    res.status(201).json({ message: 'Registration submitted. Wait for your host to approve the visit before travelling.', telegramNotification, application: { id: applicationId, reference, approvalStatus: 'pending', visitStatus: 'not_arrived' } });
   } catch (error) {
     await connection.rollback();
     if (req.file?.path) fs.unlink(req.file.path,()=>{});

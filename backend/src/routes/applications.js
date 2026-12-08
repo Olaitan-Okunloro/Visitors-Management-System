@@ -15,8 +15,10 @@ router.get('/', authenticate, requireTenant, allowRoles('tenant_admin','resident
               va.approval_status AS approvalStatus, va.decision_reason AS decisionReason,
               va.visit_status AS visitStatus, va.created_at AS createdAt,
               u.full_name AS hostName, vv.plate AS vehiclePlate, vv.make AS vehicleMake,
-              vv.model AS vehicleModel, vv.colour AS vehicleColour
+              vv.model AS vehicleModel, vv.colour AS vehicleColour,
+              vp.photo_storage_key AS photoStorageKey
        FROM visitor_applications va JOIN users u ON u.id = va.host_user_id
+       LEFT JOIN visitor_profiles vp ON vp.id = va.visitor_profile_id AND vp.tenant_id = va.tenant_id
        LEFT JOIN visitor_vehicles vv ON vv.application_id = va.id
        WHERE va.tenant_id = ? AND (? = 0 OR va.host_user_id = ?)
        ORDER BY va.created_at DESC LIMIT 200`,

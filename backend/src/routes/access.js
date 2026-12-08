@@ -8,8 +8,10 @@ const router = Router();
 const safeSelect = `SELECT va.id, va.reference, va.visitor_name AS visitorName, va.visitor_phone AS visitorPhone,
   va.purpose, va.destination, va.expected_arrival AS expectedArrival, va.approval_status AS approvalStatus,
   va.visit_status AS visitStatus, u.full_name AS hostName, vv.plate AS vehiclePlate,
-  vv.make AS vehicleMake, vv.model AS vehicleModel, vv.colour AS vehicleColour
+  vv.make AS vehicleMake, vv.model AS vehicleModel, vv.colour AS vehicleColour,
+  vp.photo_storage_key AS photoStorageKey
   FROM visitor_applications va JOIN users u ON u.id = va.host_user_id
+  LEFT JOIN visitor_profiles vp ON vp.id = va.visitor_profile_id AND vp.tenant_id = va.tenant_id
   LEFT JOIN visitor_vehicles vv ON vv.application_id = va.id`;
 
 router.get('/history', authenticate, requireTenant, allowRoles('tenant_admin','receptionist','security'), async (req, res, next) => {

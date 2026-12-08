@@ -4,6 +4,7 @@ import { pool } from '../config/db.js';
 import { authenticate, requireTenant, allowRoles } from '../middleware/auth.js';
 import { randomToken, sha256, makeReference, randomUUID } from '../utils/crypto.js';
 import { env } from '../config/env.js';
+import { sendVisitorInvitationEmail } from '../services/emailService.js';
 const router = Router();
 const createSchema = z.object({
   visitorName: z.string().trim().min(2).max(150),
@@ -55,7 +56,29 @@ router.post('/', authenticate, requireTenant, allowRoles('tenant_admin','residen
     await connection.commit();
     const url = new URL(env.INVITATION_BASE_URL);
     url.searchParams.set('invite', token);
-    res.status(201).json({ message: 'Invitation created. The visitor must complete registration and receive host approval before travelling.', invitation: { id: invitationId, reference, status: 'sent', expiresAt }, registrationUrl: url.toString() });
+
+    let emailDelivery = { status: 'not_provided', message: 'No visitor email address was supplied.' };
+    if (input.visitorEmail) {
+      const [tenantRows] = await pool.execute(
+        'SELECT name FROM tenants WHERE id = ? LIMIT 1',
+        [req.user.tenantId]
+      );
+      emailDelivery = await sendVisitorInvitationEmail({
+        to: input.visitorEmail,
+        visitorName: input.visitorName,
+        hostName: req.user.fullName,
+        organisationName: tenantRows[0]?.name || 'your organisation',
+        registrationUrl: url.toString(),
+        expiresAt
+      });
+    }
+
+    res.status(201).json({
+      message: 'Invitation created. The visitor must complete registration and receive host approval before travelling.',
+      invitation: { id: invitationId, reference, status: 'sent', expiresAt },
+      registrationUrl: url.toString(),
+      emailDelivery
+    });
   } catch (error) { await connection.rollback(); next(error); }
   finally { connection.release(); }
 });
